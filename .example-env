@@ -1,0 +1,12 @@
+Create .env file with below details:
+
+
+OPENAI_API_KEY=your_openai_or_azure_key
+PINECONE_API_KEY=your_pinecone_api_key
+OPENAI_API_KEY=your_openai_or_azure_key
+PINECONE_API_KEY=your_pinecone_api_key
+PINECONE_ENVIRONMENT=your_pinecone_environment
+PINECONE_INDEX_NAME=your_pinecone_index_name
+
+News API Key for "https://newsapi.org/v2/everything?"
+NEWS_API_KEY=news_api_key

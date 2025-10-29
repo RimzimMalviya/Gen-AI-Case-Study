@@ -1,0 +1,8 @@
+[
+  {"role": "Data Scientist", "skills": "Python, Machine Learning, Statistics, SQL, Deep Learning"},
+  {"role": "Web Developer", "skills": "HTML, CSS, JavaScript, React, Node.js"},
+  {"role": "Cloud Engineer", "skills": "AWS, Azure, Kubernetes, Docker, CI/CD"},
+  {"role": "Cybersecurity Analyst", "skills": "Networking, Firewalls, Ethical Hacking, Threat Analysis"},
+  {"role": "AI Engineer", "skills": "Deep Learning, TensorFlow, NLP, Python, MLOps"},
+  {"role": "UI/UX Designer", "skills": "Figma, Wireframing, Prototyping, Design Thinking"}
+]
