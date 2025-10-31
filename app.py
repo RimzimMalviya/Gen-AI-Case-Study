@@ -1,182 +1,377 @@
 import os
 import streamlit as st
-import requests
-import logging
+from openai import AzureOpenAI
+from pinecone import Pinecone
 from dotenv import load_dotenv
+from datetime import datetime
+import urllib.parse
+from constant import JOB_PLATFORMS, Prompts
 
-# LangChain imports
-from langchain_openai import AzureChatOpenAI, OpenAIEmbeddings
-from langchain_community.chat_message_histories import ChatMessageHistory
-from langchain.memory import ConversationBufferMemory
-
-from langchain.prompts import ChatPromptTemplate
-from langchain.schema import HumanMessage, AIMessage
-import pinecone
-
-# -------------------------------------------------------------------
-# Logging setup
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s"
-)
-
-# Load .env variables
+# Load environment
 load_dotenv()
 
-# -------------------------------------------------------------------
-# Environment Variables
-AZURE_OPENAI_API_KEY = os.getenv("AZURE_OPENAI_API_KEY")
-AZURE_OPENAI_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT")
-AZURE_OPENAI_DEPLOYMENT = os.getenv("AZURE_OPENAI_DEPLOYMENT")
-AZURE_OPENAI_API_VERSION = os.getenv("AZURE_OPENAI_API_VERSION", "2024-02-15-preview")
-AZURE_OPENAI_TEMPERATURE = float(os.getenv("AZURE_OPENAI_TEMPERATURE", 0.7))
-NEWS_API_KEY = os.getenv("NEWS_API_KEY")
-PINECONE_API_KEY = os.getenv("PINECONE_API_KEY")
-PINECONE_ENVIRONMENT = os.getenv("PINECONE_ENVIRONMENT")
+# Streamlit setup
+st.set_page_config(page_title="Career AI", layout="centered")
+st.title("CareerBuilder AI Assistant")
 
-# -------------------------------------------------------------------
-# Initialize Pinecone
-logging.info("Initializing Pinecone...")
+# Pinecone dimension - updated to 1536
+PINECONE_DIMENSION = 1536
+
+# Initialize clients
 try:
-    from pinecone import Pinecone, ServerlessSpec
-
-    pc = Pinecone(api_key="YOUR_API_KEY")
-
-    # Example: create an index
-    pc.create_index(
-        name="example-index",
-        dimension=1536,
-        metric="cosine",
-        spec=ServerlessSpec(cloud="aws", region="us-east-1")
+    client = AzureOpenAI(
+        api_key=os.getenv("AZURE_OPENAI_API_KEY"),
+        api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-02-15-preview"),
+        azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT")
     )
-
-    # Example: connect to existing index
-    index = pc.Index("example-index")
-
-    # Example: upsert data
-    index.upsert(vectors=[
-        ("id1", [0.1, 0.2, 0.3])
-    ])
-
-
-    index = pc.Index('career-guidance-index')
-
-    embeddings = OpenAIEmbeddings(
-        model=AZURE_OPENAI_DEPLOYMENT,
-        api_key=AZURE_OPENAI_API_KEY
-    )
-
-    logging.info("Pinecone connected successfully.")
 except Exception as e:
-    logging.error(f"Error initializing Pinecone: {e}")
+    st.error(f"Azure OpenAI client failed: {e}")
 
-# -------------------------------------------------------------------
-# Streamlit UI setup
-st.set_page_config(page_title="CareerBuilder AI", layout="centered")
-st.title("🎓 CareerBuilder AI Assistant")
-st.write("Your personalized AI career mentor powered by Azure OpenAI, Pinecone & LangChain.")
-
-# -------------------------------------------------------------------
-# Initialize LLM and memory
 try:
-    llm = AzureChatOpenAI(
-        azure_endpoint=AZURE_OPENAI_ENDPOINT,
-        azure_deployment=AZURE_OPENAI_DEPLOYMENT,
-        api_key=AZURE_OPENAI_API_KEY,
-        api_version=AZURE_OPENAI_API_VERSION,
-        temperature=AZURE_OPENAI_TEMPERATURE,
-    )
-
-    history = ChatMessageHistory()
-    memory = ConversationBufferMemory(chat_memory=history, return_messages=False)
-    logging.info("LLM and memory initialized successfully.")
+    pc = Pinecone(api_key=os.getenv("PINECONE_API_KEY"))
+    index = pc.Index(os.getenv("PINECONE_INDEX_NAME"))
 except Exception as e:
-    logging.error(f"Error setting up LLM: {e}")
+    st.error(f"Pinecone client failed: {e}")
 
-# -------------------------------------------------------------------
-# Prompt Template
-career_prompt = ChatPromptTemplate.from_template("""
-You are an AI Career Advisor. Understand the user's background, interests, and goals.
-Then recommend suitable career paths and a step-by-step learning roadmap.
-
-User input: {user_input}
-""")
-
-# -------------------------------------------------------------------
-# Helper functions
-def fetch_latest_news(query="technology OR jobs OR AI", num_articles=5):
-    """Fetch latest news from NewsAPI."""
-    url = f"https://newsapi.org/v2/everything?q={query}&sortBy=publishedAt&apiKey={NEWS_API_KEY}"
-    response = requests.get(url)
-    articles = response.json().get("articles", [])[:num_articles]
-    if not articles:
-        return "No recent articles found."
-    summaries = [f"- {a['title']} ({a['source']['name']})" for a in articles]
-    return "\n".join(summaries)
-
-def get_career_response(user_input: str) -> str:
-    """Generate AI-based career guidance using AzureChatOpenAI."""
-    memory.chat_memory.add_message(HumanMessage(content=user_input))
-    prompt = career_prompt.format(user_input=user_input)
-    response = llm.invoke(prompt)
-    reply = getattr(response, "content", str(response))
-    memory.chat_memory.add_message(AIMessage(content=reply))
-    return reply
-
-def match_job_listings(skills: str) -> str:
-    """Search Pinecone for job matches."""
-    try:
-        query_vector = embeddings.embed_query(skills)
-        results = index.query(vector=query_vector, top_k=5, include_metadata=True)
-        listings = []
-        for match in results["matches"]:
-            meta = match["metadata"]
-            listings.append(f"- {meta.get('title')} at {meta.get('company')} ({meta.get('location')})\n  Apply: {meta.get('url')}")
-        return "\n".join(listings) if listings else "No job listings found."
-    except Exception as e:
-        logging.error(f"Error fetching job listings: {e}")
-        return "Error fetching job listings."
-
-# -------------------------------------------------------------------
-# Streamlit UI Sections
-
-# 💬 Chat Assistant
-st.subheader("💬 Career Chat Assistant")
-user_input = st.text_input("Ask your career question:")
-
+# Session state initialization
 if "messages" not in st.session_state:
     st.session_state.messages = []
+if "user_skills" not in st.session_state:
+    st.session_state.user_skills = ""
+if "user_interests" not in st.session_state:
+    st.session_state.user_interests = ""
+if "user_profile_saved" not in st.session_state:
+    st.session_state.user_profile_saved = False
+if "show_recommendations" not in st.session_state:
+    st.session_state.show_recommendations = False
+if "current_jobs" not in st.session_state:
+    st.session_state.current_jobs = ""
+if "current_roadmap" not in st.session_state:
+    st.session_state.current_roadmap = ""
+if "chat_expanded" not in st.session_state:
+    st.session_state.chat_expanded = True
 
-if user_input:
-    st.session_state.messages.append({"role": "user", "content": user_input})
-    response = get_career_response(user_input)
-    st.session_state.messages.append({"role": "assistant", "content": response})
+# Helper functions
+def get_career_response(user_input, system_prompt=None):
+    try:
+        if system_prompt:
+            messages = [{"role": "system", "content": system_prompt}]
+        else:
+            messages = [{"role": "system", "content": "You are a career advisor. Provide helpful career guidance."}]
+        
+        messages.append({"role": "user", "content": user_input})
+        
+        response = client.chat.completions.create(
+            model=os.getenv("AZURE_OPENAI_DEPLOYMENT"),
+            messages=messages,
+            temperature=0.7,
+            max_tokens=800
+        )
+        return response.choices[0].message.content
+    except Exception as e:
+        return f"I apologize, but I'm having trouble responding right now. Error: {str(e)}"
 
-for msg in st.session_state.messages:
-    st.markdown(f"**{'🧑 You' if msg['role']=='user' else '🤖 AI'}:** {msg['content']}")
+def get_direct_response(user_input, system_prompt):
+    """Get response without including chat history - for job recommendations and roadmap"""
+    try:
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_input}
+        ]
+        
+        response = client.chat.completions.create(
+            model=os.getenv("AZURE_OPENAI_DEPLOYMENT"),
+            messages=messages,
+            temperature=0.7,
+            max_tokens=1000
+        )
+        return response.choices[0].message.content
+    except Exception as e:
+        return f"Error generating response: {str(e)}"
 
-# 🎯 Role Matcher
-st.subheader("🎯 Find Matching Roles")
-skills_input = st.text_area("Enter your skills/interests (e.g., Python, AI, Cloud):")
-if st.button("Find Roles"):
-    if skills_input:
-        st.write(match_job_listings(skills_input))
+def get_embeddings(text):
+    """Get embeddings and ensure 1536 dimensions for Pinecone"""
+    try:
+        deployment = os.getenv("AZURE_OPENAI_EMBEDDING_DEPLOYMENT", "text-embedding-ada-002")
+        response = client.embeddings.create(
+            model=deployment,
+            input=text
+        )
+        embedding = response.data[0].embedding
+        
+        if len(embedding) != PINECONE_DIMENSION:
+            if len(embedding) > PINECONE_DIMENSION:
+                embedding = embedding[:PINECONE_DIMENSION]
+            else:
+                embedding = embedding + [0.0] * (PINECONE_DIMENSION - len(embedding))
+        
+        return embedding
+        
+    except Exception as e:
+        st.error(f"Embedding error: {e}")
+        return [0.1] * PINECONE_DIMENSION
+
+def save_user_profile(skills, interests):
+    """Save user profile to Pinecone"""
+    profile_text = f"Skills: {skills}. Interests: {interests}"
+    try:
+        vector = get_embeddings(profile_text)
+        
+        if len(vector) != PINECONE_DIMENSION:
+            if len(vector) > PINECONE_DIMENSION:
+                vector = vector[:PINECONE_DIMENSION]
+            else:
+                vector = vector + [0.0] * (PINECONE_DIMENSION - len(vector))
+        
+        import hashlib
+        unique_id = hashlib.md5(f"{skills}_{interests}".encode()).hexdigest()[:10]
+        
+        index.upsert(vectors=[{
+            "id": f"user_{unique_id}",
+            "values": vector,
+            "metadata": {
+                "skills": skills, 
+                "interests": interests, 
+                "type": "user_profile",
+                "dimension": len(vector),
+                "timestamp": datetime.now().isoformat()
+            }
+        }])
+        st.session_state.user_profile_saved = True
+        return True
+    except Exception as e:
+        st.error(f"Error saving profile: {e}")
+        return False
+
+def create_job_search_url(job_title, company, platform):
+    """Create search URL for different job platforms"""
+    search_query = f"{job_title} {company}".strip()
+    encoded_query = urllib.parse.quote_plus(search_query)
+    
+    if platform in JOB_PLATFORMS:
+        return f"{JOB_PLATFORMS[platform]}{encoded_query}"
     else:
-        st.warning("Please enter your skills first!")
+        return f"{JOB_PLATFORMS['LinkedIn']}{encoded_query}"
 
-# 🛤️ Career Path Generator
-st.subheader("🛤️ Career Path Generator")
-role_input = st.text_input("Enter the role you want to explore:")
-if st.button("Generate Path"):
-    if role_input:
-        roadmap = get_career_response(role_input)
-        st.success("Your Personalized Career Roadmap:")
-        st.write(roadmap)
-    else:
-        st.warning("Please enter a role first!")
+def display_job_recommendations(jobs_text):
+    """Display job recommendations with clickable links"""
+    st.subheader("AI Job Recommendations")
+    st.info("💡 Click on any job title to search for similar positions on job platforms")
+    
+    jobs_lines = jobs_text.split('\n')
+    
+    for line in jobs_lines:
+        line = line.strip()
+        if line.startswith('•') or line.startswith('-'):
+            job_text = line[1:].strip()
+            
+            if '|' in job_text:
+                parts = job_text.split('|')
+                job_title_company = parts[0].strip()
+                
+                if ' at ' in job_title_company:
+                    job_title, company = job_title_company.split(' at ', 1)
+                    job_title = job_title.strip()
+                    company = company.strip()
+                else:
+                    job_title = job_title_company
+                    company = "Various Companies"
+                
+                col1, col2, col3, col4 = st.columns([3, 1, 1, 1])
+                
+                with col1:
+                    st.write(f"**{job_title}** at {company}")
+                
+                with col2:
+                    linkedin_url = create_job_search_url(job_title, company, "LinkedIn")
+                    st.markdown(f"[LinkedIn]({linkedin_url})", unsafe_allow_html=True)
+                
+                with col3:
+                    indeed_url = create_job_search_url(job_title, company, "Indeed")
+                    st.markdown(f"[Indeed]({indeed_url})", unsafe_allow_html=True)
+                
+                with col4:
+                    glassdoor_url = create_job_search_url(job_title, company, "Glassdoor")
+                    st.markdown(f"[Glassdoor]({glassdoor_url})", unsafe_allow_html=True)
+                
+                if len(parts) > 1:
+                    details = ' | '.join(parts[1:])
+                    st.caption(f"Details: {details}")
+                
+                st.markdown("---")
 
-# 📰 Industry News
-st.subheader("📰 Latest Industry News")
-if st.button("Fetch News"):
-    st.success("Here are the latest articles:")
-    st.write(fetch_latest_news())
+def get_ai_job_recommendations(skills, interests):
+    """Get AI-generated job recommendations based on skills and interests"""
+    user_prompt = f"""
+    User Skills: {skills}
+    Desired Roles: {interests}
+    
+    Recommend 5-8 current job opportunities that match these skills and interests.
+    Include positions from various companies and different seniority levels.
+    Focus on realistic companies that actually hire for these roles.
+    """
+    
+    try:
+        with st.spinner("Searching for current job opportunities..."):
+            response = get_direct_response(user_prompt, Prompts.recommendation_system_prompt)
+        return response
+    except Exception as e:
+        return f"Error generating job recommendations: {str(e)}"
+
+def get_personalized_roadmap(skills, interests):
+    """Get personalized learning roadmap"""
+    user_prompt = f"""
+    Create a personalized learning roadmap for:
+    Current Skills: {skills}
+    Target Role: {interests}
+    
+    Make it a 6-month actionable plan with specific technologies and learning resources.
+    """
+    
+    try:
+        with st.spinner("Creating your personalized roadmap..."):
+            response = get_direct_response(user_prompt, Prompts.personalized_roadmap_prompt)
+        return response
+    except Exception as e:
+        return f"Error generating roadmap: {str(e)}"
+
+# Main layout with tabs for better separation
+tab1, tab2, tab3 = st.tabs(["Career Chat", "Profile & Jobs", "Job Search"])
+
+with tab1:
+    st.header("Career Guidance Chat")
+    
+    # Chat interface in an expander to minimize space
+    with st.expander("Ask Career Questions", expanded=st.session_state.chat_expanded):
+        user_input = st.text_input("Enter your career question:", key="chat_input")
+        
+        if user_input:
+            with st.spinner("Thinking..."):
+                response = get_career_response(user_input)
+                st.session_state.messages.append({"role": "user", "content": user_input})
+                st.session_state.messages.append({"role": "assistant", "content": response})
+            
+            # Auto-collapse after response
+            st.session_state.chat_expanded = False
+    
+    # Display conversation history
+    if st.session_state.messages:
+        st.subheader("Conversation History")
+        for i, msg in enumerate(st.session_state.messages):
+            with st.chat_message("user" if msg['role']=='user' else "assistant"):
+                st.write(msg['content'])
+    
+    if st.button("Clear Chat History", key="clear_chat"):
+        st.session_state.messages = []
+        st.session_state.chat_expanded = True
+        st.rerun()
+
+with tab2:
+    st.header("Profile Setup & Recommendations")
+    
+    col1, col2 = st.columns(2)
+    with col1:
+        skills = st.text_input("Your Skills:", value=st.session_state.user_skills, 
+                              placeholder="e.g., Python, SQL, Machine Learning",
+                              key="skills_input")
+    with col2:
+        interests = st.text_input("Interested Roles:", value=st.session_state.user_interests,
+                                placeholder="e.g., Data Scientist, ML Engineer",
+                                key="interests_input")
+    
+    if st.button("Save Profile & Get Recommendations", key="save_profile"):
+        if skills and interests:
+            st.session_state.user_skills = skills
+            st.session_state.user_interests = interests
+            
+            with st.spinner("Saving profile and generating recommendations..."):
+                if save_user_profile(skills, interests):
+                    st.success("Profile saved successfully!")
+                    
+                    # Generate recommendations
+                    st.session_state.current_jobs = get_ai_job_recommendations(skills, interests)
+                    st.session_state.current_roadmap = get_personalized_roadmap(skills, interests)
+                    st.session_state.show_recommendations = True
+                    st.rerun()
+                else:
+                    st.error("Failed to save profile to database")
+        else:
+            st.error("Please enter both skills and interests")
+    
+    # Display recommendations
+    if st.session_state.show_recommendations:
+        if st.session_state.current_jobs:
+            display_job_recommendations(st.session_state.current_jobs)
+        
+        if st.session_state.current_roadmap:
+            st.subheader("Personalized Career Roadmap")
+            st.write(st.session_state.current_roadmap)
+        
+        # Quick refresh buttons
+        col1, col2 = st.columns(2)
+        with col1:
+            if st.button("Refresh Job Matches", key="refresh_jobs"):
+                if st.session_state.user_skills:
+                    st.session_state.current_jobs = get_ai_job_recommendations(
+                        st.session_state.user_skills, st.session_state.user_interests
+                    )
+                    st.rerun()
+        with col2:
+            if st.button("Refresh Roadmap", key="refresh_roadmap"):
+                if st.session_state.user_skills:
+                    st.session_state.current_roadmap = get_personalized_roadmap(
+                        st.session_state.user_skills, st.session_state.user_interests
+                    )
+                    st.rerun()
+
+with tab3:
+    st.header("Direct Job Search")
+    
+    search_query = st.text_input("Search for specific job titles:", 
+                               placeholder="e.g., Python Developer, Data Scientist",
+                               key="job_search_input")
+    
+    if search_query:
+        st.subheader("Search on Job Platforms:")
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            linkedin_url = create_job_search_url(search_query, "", "LinkedIn")
+            st.markdown(f"[LinkedIn]({linkedin_url})", unsafe_allow_html=True)
+        
+        with col2:
+            indeed_url = create_job_search_url(search_query, "", "Indeed")
+            st.markdown(f"[Indeed]({indeed_url})", unsafe_allow_html=True)
+        
+        with col3:
+            glassdoor_url = create_job_search_url(search_query, "", "Glassdoor")
+            st.markdown(f"[Glassdoor]({glassdoor_url})", unsafe_allow_html=True)
+        
+        with col4:
+            monster_url = create_job_search_url(search_query, "", "Monster")
+            st.markdown(f"[Monster]({monster_url})", unsafe_allow_html=True)
+
+# Weekly News Section (separate section)
+if st.session_state.user_profile_saved:
+    st.header("Weekly Industry News")
+    
+    if st.button("Get This Week's Industry Update", key="get_news"):
+        def get_weekly_industry_news(interests):
+            user_prompt = f"Generate a weekly industry news digest for: {interests}"
+            try:
+                with st.spinner("Gathering latest industry news..."):
+                    response = get_direct_response(user_prompt, Prompts.weekly_update_system_prompt)
+                return response
+            except Exception as e:
+                return f"Error generating news digest: {str(e)}"
+        
+        news = get_weekly_industry_news(st.session_state.user_interests)
+        st.session_state.last_news_update = news
+        st.session_state.news_timestamp = datetime.now()
+        st.write(news)
+
+if hasattr(st.session_state, 'last_news_update'):
+    st.subheader("Last News Update")
+    st.write(st.session_state.last_news_update)
+    if hasattr(st.session_state, 'news_timestamp'):
+        st.caption(f"Last updated: {st.session_state.news_timestamp.strftime('%Y-%m-%d %H:%M')}")
