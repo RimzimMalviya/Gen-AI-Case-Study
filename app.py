@@ -1,7 +1,7 @@
 import os
 import streamlit as st
 from openai import AzureOpenAI
-from pinecone import Pinecone
+from pinecone import Pinecone, ServerlessSpec
 from dotenv import load_dotenv
 from datetime import datetime
 import urllib.parse
@@ -29,7 +29,22 @@ except Exception as e:
 
 try:
     pc = Pinecone(api_key=os.getenv("PINECONE_API_KEY"))
-    index = pc.Index(os.getenv("PINECONE_INDEX_NAME"))
+    index_name = os.getenv("PINECONE_INDEX_NAME")
+    existing = pc.list_indexes()                       # <-- IndexList
+    existing_names = [idx.name for idx in existing]    # <-- list of strings
+    # Check if the index already exists
+    if index_name not in existing_names:
+        print("index name ", index_name)
+        pc.create_index(
+            name=index_name,
+            dimension=PINECONE_DIMENSION,
+            metric="cosine",
+            spec=ServerlessSpec(cloud="aws", region="us-east-1")
+        )
+        st.info(f"Created new Pinecone index: {index_name}")
+    else:
+        st.info(f"Using existing Pinecone index: {index_name}")
+        index = pc.Index(index_name)
 except Exception as e:
     st.error(f"Pinecone client failed: {e}")
 
